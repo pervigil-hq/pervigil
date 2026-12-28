@@ -35,6 +35,12 @@ def test_updates_threshold_can_be_changed(tmp_path):
     assert cfg.disk == Config().disk
 
 
+def test_cpu_temp_thresholds(tmp_path):
+    assert (Config().cpu_temp.warn_celsius, Config().cpu_temp.crit_celsius) == (80, 90)
+    cfg = load_config(write(tmp_path, "[cpu_temp]\nwarn_celsius = 70\ncrit_celsius = 85\n"))
+    assert (cfg.cpu_temp.warn_celsius, cfg.cpu_temp.crit_celsius) == (70, 85)
+
+
 def test_docker_check_can_be_turned_off(tmp_path):
     assert Config().docker.enabled is True
     cfg = load_config(write(tmp_path, "[docker]\nenabled = false\n"))
@@ -62,6 +68,9 @@ def test_explicit_path_must_exist(tmp_path):
         ("[updates]\nwarn_count = true\n", "whole number >= 1"),
         ("[updates]\nwarn_percent = 80\n", "unknown setting"),
         ('[docker]\nenabled = "no"\n', "true or false"),
+        ("[cpu_temp]\nwarn_celsius = 95\n", "warn_celsius < crit_celsius"),
+        ("[cpu_temp]\ncrit_celsius = 200\n", "<= 150"),
+        ('[cpu_temp]\nwarn_celsius = "hot"\n', "must be numbers"),
         ("[docker]\nenabled = 0\n", "true or false"),
     ],
 )

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from pervigil import __version__
+from pervigil.checks.cpu_temp import check_cpu_temp
 from pervigil.checks.disk import check_disk
 from pervigil.checks.docker import check_docker
 from pervigil.checks.memory import check_memory
@@ -45,6 +46,8 @@ def run_checks(config: Config) -> list[Result]:
     results: list[Result] = []
     results += check_disk(config.disk.paths, config.disk.warn_percent, config.disk.crit_percent)
     results.append(check_memory(config.memory.warn_percent, config.memory.crit_percent))
+    cpu = config.cpu_temp
+    results += check_cpu_temp(cpu.warn_celsius, cpu.crit_celsius)  # [] without a CPU sensor
     results.append(check_updates(config.updates.warn_count))
     results.append(check_reboot())
     if config.docker.enabled:

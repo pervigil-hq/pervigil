@@ -60,6 +60,12 @@ class BackupsConfig:
 
 
 @dataclass(frozen=True)
+class DriftConfig:
+    enabled: bool = True
+    ignore: list[str] = field(default_factory=list)  # e.g. ["tcp 127.0.0.1:*"]
+
+
+@dataclass(frozen=True)
 class Config:
     disk: DiskConfig = field(default_factory=DiskConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -67,6 +73,7 @@ class Config:
     cpu_temp: CpuTempConfig = field(default_factory=CpuTempConfig)
     docker: DockerConfig = field(default_factory=DockerConfig)
     backups: BackupsConfig = field(default_factory=BackupsConfig)
+    drift: DriftConfig = field(default_factory=DriftConfig)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -95,6 +102,7 @@ def load_config(path: Path | None = None) -> Config:
     cpu_temp = _build_section(CpuTempConfig, raw.get("cpu_temp", {}), "cpu_temp")
     docker = _build_section(DockerConfig, raw.get("docker", {}), "docker")
     backups = _build_section(BackupsConfig, raw.get("backups", {}), "backups")
+    drift = _build_section(DriftConfig, raw.get("drift", {}), "drift")
     return Config(
         disk=disk,
         memory=memory,
@@ -102,6 +110,7 @@ def load_config(path: Path | None = None) -> Config:
         cpu_temp=cpu_temp,
         docker=docker,
         backups=backups,
+        drift=drift,
     )
 
 
@@ -119,6 +128,8 @@ def _build_section(cls, values: dict, name: str):
         _check_hours(section.warn_hours, section.crit_hours, name)
     if hasattr(section, "paths"):
         _check_paths(section.paths, name)
+    if hasattr(section, "ignore"):
+        _check_ignore(section.ignore, name)
     if hasattr(section, "warn_count"):
         _check_count(section.warn_count, name)
     if hasattr(section, "enabled") and not isinstance(section.enabled, bool):
@@ -175,6 +186,20 @@ def _check_paths(paths: list[str], name: str) -> None:
     for path in paths:
         if not isinstance(path, str) or not path.startswith(("/", "~/")):
             raise ConfigError(f"[{name}] paths must be full paths starting with /, got {path!r}")
+
+
+def _check_ignore(patterns: list[str], name: str) -> None:
+    """Ignore patterns look like the ports in the drift report: "tcp 127.0.0.1:8080".
+
+    A pattern without the protocol would never match anything, so say so right away.
+    """
+    if not isinstance(patterns, list):
+        raise ConfigError(f"[{name}] ignore must be a list, got {patterns!r}")
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern.startswith(("tcp ", "udp ", "* ")):
+            raise ConfigError(
+                f'[{name}] ignore needs entries like "tcp 127.0.0.1:8080", got {pattern!r}'
+            )
 
 
 def _check_count(count: int, name: str) -> None:

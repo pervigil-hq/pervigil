@@ -86,6 +86,8 @@ def test_explicit_path_must_exist(tmp_path):
         ('[backups]\npaths = ["backups"]\n', "full paths"),
         ("[backups]\npaths = [1]\n", "full paths"),
         ('[disk]\npaths = "/mnt"\n', "must be a list"),
+        ('[drift]\nignore = "tcp *"\n', "must be a list"),
+        ('[drift]\nignore = ["127.0.0.1:8080"]\n', "entries like"),
     ],
 )
 def test_bad_config_is_rejected_with_a_clear_message(tmp_path, text, message):

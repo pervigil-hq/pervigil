@@ -21,6 +21,7 @@ One person looking after one Linux server: homelabbers, self-hosters, students, 
 - **Alerts:** push on critical, on recovery, and a reminder if something stays broken.
 - **Install:** one script, runs from cron as a normal user. Ubuntu 24.04+ / Debian 12+.
 - **Backups:** off until you name a folder or pattern under `[backups] paths`. The check looks at the age of the newest file; a fresh file is not proof that a backup can be restored.
+- **Drift:** `pervigil drift` shows what changed since you last approved the state of your server, `--approve` accepts it. It covers listening ports for now; services and containers come next. Ports you never want to hear about go under `[drift] ignore`, for example `["tcp 127.0.0.1:*"]`.
 - **Docker:** the container check needs access to the Docker socket. Pervigil never asks for it: membership of the `docker` group is as powerful as root. Without access the check reports UNKNOWN (turn it off with `[docker] enabled = false`); without Docker installed it is skipped. See [decision 0003](docs/decisions/0003-docker-api-read-only-no-docker-group.md).
 
 ## What makes it different

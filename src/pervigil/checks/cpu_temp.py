@@ -88,9 +88,10 @@ def check_cpu_temp(warn_at: float, crit_at: float, hwmon_dir: Path = HWMON) -> l
                 celsius = int(input_file.read_text()) / 1000
             except (OSError, ValueError):
                 continue
-            # TODO: skip readings that can't be real (fill in the three blanks)
-            if not ___ < celsius < ___:
-                ___
+            # Broken sensors can report values like 200 °C. We report the hottest reading,
+            # so one of those would cause a false alarm.
+            if not LOWEST_POSSIBLE < celsius < HIGHEST_POSSIBLE:
+                continue
             label_file = folder / input_file.name.replace("_input", "_label")
             try:
                 label = label_file.read_text().strip()

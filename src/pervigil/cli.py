@@ -13,6 +13,7 @@ from pathlib import Path
 from pervigil import __version__
 from pervigil.checks.disk import check_disk
 from pervigil.checks.memory import check_memory
+from pervigil.checks.updates import check_reboot, check_updates
 from pervigil.config import Config, ConfigError, load_config
 from pervigil.result import Result, worst
 
@@ -43,6 +44,8 @@ def run_checks(config: Config) -> list[Result]:
     results: list[Result] = []
     results += check_disk(config.disk.paths, config.disk.warn_percent, config.disk.crit_percent)
     results.append(check_memory(config.memory.warn_percent, config.memory.crit_percent))
+    results.append(check_updates(config.updates.warn_count))
+    results.append(check_reboot())
     return results
 
 

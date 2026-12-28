@@ -37,9 +37,15 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class UpdatesConfig:
+    warn_count: int = 50  # warn when this many updates are waiting (security ones always warn)
+
+
+@dataclass(frozen=True)
 class Config:
     disk: DiskConfig = field(default_factory=DiskConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    updates: UpdatesConfig = field(default_factory=UpdatesConfig)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -61,10 +67,11 @@ def load_config(path: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path} is not valid TOML: {e}") from None
 
-    _reject_unknown(raw, {"disk", "memory"}, where="top level")
+    _reject_unknown(raw, {"disk", "memory", "updates"}, where="top level")
     disk = _build_section(DiskConfig, raw.get("disk", {}), "disk")
     memory = _build_section(MemoryConfig, raw.get("memory", {}), "memory")
-    return Config(disk=disk, memory=memory)
+    updates = _build_section(UpdatesConfig, raw.get("updates", {}), "updates")
+    return Config(disk=disk, memory=memory, updates=updates)
 
 
 def _build_section(cls, values: dict, name: str):
@@ -73,7 +80,10 @@ def _build_section(cls, values: dict, name: str):
         raise ConfigError(f"[{name}] must be a table")
     _reject_unknown(values, {f.name for f in fields(cls)}, where=f"[{name}]")
     section = cls(**values)  # settings not given keep their defaults
-    _check_thresholds(section.warn_percent, section.crit_percent, name)
+    if hasattr(section, "warn_percent"):  # the "how full is it?" sections
+        _check_thresholds(section.warn_percent, section.crit_percent, name)
+    if hasattr(section, "warn_count"):
+        _check_count(section.warn_count, name)
     return section
 
 
@@ -93,3 +103,9 @@ def _check_thresholds(warn: float, crit: float, name: str) -> None:
         raise ConfigError(
             f"[{name}] needs 0 <= warn_percent < crit_percent <= 100 (got {warn} and {crit})"
         )
+
+
+def _check_count(count: int, name: str) -> None:
+    """A count threshold must be a whole number of at least 1."""
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ConfigError(f"[{name}] warn_count must be a whole number >= 1, got {count!r}")

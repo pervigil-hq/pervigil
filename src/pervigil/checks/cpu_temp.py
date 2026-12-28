@@ -47,6 +47,12 @@ HWMON = Path("/sys/class/hwmon")
 #   cpu_thermal Raspberry Pi and other ARM boards
 CPU_DRIVERS = {"coretemp", "k10temp", "zenpower", "cpu_thermal"}
 
+# Readings outside these limits (in °C) can't be real: the sensor is broken or not connected.
+# The top is far above any real emergency (CPUs shut themselves down at roughly 100-115 °C),
+# so a CPU that really is too hot is still reported.
+LOWEST_POSSIBLE = 0
+HIGHEST_POSSIBLE = 150
+
 
 def check_cpu_temp(warn_at: float, crit_at: float, hwmon_dir: Path = HWMON) -> list[Result]:
     """Return [] if there is no CPU sensor, otherwise one Result named "cpu_temp".
@@ -82,6 +88,9 @@ def check_cpu_temp(warn_at: float, crit_at: float, hwmon_dir: Path = HWMON) -> l
                 celsius = int(input_file.read_text()) / 1000
             except (OSError, ValueError):
                 continue
+            # TODO: skip readings that can't be real (fill in the three blanks)
+            if not ___ < celsius < ___:
+                ___
             label_file = folder / input_file.name.replace("_input", "_label")
             try:
                 label = label_file.read_text().strip()

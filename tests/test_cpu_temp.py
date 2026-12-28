@@ -135,6 +135,31 @@ def test_cpu_sensor_without_usable_readings_is_unknown(tmp_path):
     assert result.detail.startswith("can't read")
 
 
+# Readings that can't be real ---------------------------------------------------
+
+
+def test_impossibly_hot_reading_is_ignored(tmp_path):
+    # Without the filter, max() would pick the broken sensor and raise a false alarm.
+    add_chip(tmp_path, 0, "k10temp", {1: (200000, "Tctl"), 3: (45000, "Tccd1")})
+    [result] = run(tmp_path)
+    assert result.status == Status.OK
+    assert result.detail == "45.0 °C (k10temp Tccd1)"
+
+
+@pytest.mark.parametrize("millidegrees", [-20000, 0, 150000, 200000])
+def test_only_impossible_readings_is_unknown(tmp_path, millidegrees):
+    add_chip(tmp_path, 0, "k10temp", {1: (millidegrees, "Tctl")})
+    [result] = run(tmp_path)
+    assert result.status == Status.UNKNOWN
+    assert result.value is None
+
+
+def test_dangerously_hot_but_possible_is_still_crit(tmp_path):
+    add_chip(tmp_path, 0, "k10temp", {1: (110000, "Tctl")})
+    [result] = run(tmp_path)
+    assert (result.status, result.value) == (Status.CRIT, 110.0)
+
+
 # The real machine -------------------------------------------------------------
 
 

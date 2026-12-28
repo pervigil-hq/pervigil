@@ -29,6 +29,12 @@ def test_partial_file_keeps_other_defaults(tmp_path):
     assert cfg.memory == Config().memory
 
 
+def test_updates_threshold_can_be_changed(tmp_path):
+    cfg = load_config(write(tmp_path, "[updates]\nwarn_count = 10\n"))
+    assert cfg.updates.warn_count == 10
+    assert cfg.disk == Config().disk
+
+
 def test_explicit_path_must_exist(tmp_path):
     with pytest.raises(ConfigError, match="not found"):
         load_config(tmp_path / "nope.toml")
@@ -45,6 +51,10 @@ def test_explicit_path_must_exist(tmp_path):
         ('[memory]\nwarn_percent = "high"\n', "must be numbers"),
         ("[memory]\nwarn_percent = true\n", "must be numbers"),
         ("disk = 5\n", "must be a table"),
+        ("[updates]\nwarn_count = 0\n", "whole number >= 1"),
+        ("[updates]\nwarn_count = 2.5\n", "whole number >= 1"),
+        ("[updates]\nwarn_count = true\n", "whole number >= 1"),
+        ("[updates]\nwarn_percent = 80\n", "unknown setting"),
     ],
 )
 def test_bad_config_is_rejected_with_a_clear_message(tmp_path, text, message):

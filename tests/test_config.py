@@ -35,6 +35,12 @@ def test_updates_threshold_can_be_changed(tmp_path):
     assert cfg.disk == Config().disk
 
 
+def test_docker_check_can_be_turned_off(tmp_path):
+    assert Config().docker.enabled is True
+    cfg = load_config(write(tmp_path, "[docker]\nenabled = false\n"))
+    assert cfg.docker.enabled is False
+
+
 def test_explicit_path_must_exist(tmp_path):
     with pytest.raises(ConfigError, match="not found"):
         load_config(tmp_path / "nope.toml")
@@ -55,6 +61,8 @@ def test_explicit_path_must_exist(tmp_path):
         ("[updates]\nwarn_count = 2.5\n", "whole number >= 1"),
         ("[updates]\nwarn_count = true\n", "whole number >= 1"),
         ("[updates]\nwarn_percent = 80\n", "unknown setting"),
+        ('[docker]\nenabled = "no"\n', "true or false"),
+        ("[docker]\nenabled = 0\n", "true or false"),
     ],
 )
 def test_bad_config_is_rejected_with_a_clear_message(tmp_path, text, message):

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pervigil import __version__
 from pervigil.checks.disk import check_disk
+from pervigil.checks.docker import check_docker
 from pervigil.checks.memory import check_memory
 from pervigil.checks.updates import check_reboot, check_updates
 from pervigil.config import Config, ConfigError, load_config
@@ -46,6 +47,8 @@ def run_checks(config: Config) -> list[Result]:
     results.append(check_memory(config.memory.warn_percent, config.memory.crit_percent))
     results.append(check_updates(config.updates.warn_count))
     results.append(check_reboot())
+    if config.docker.enabled:
+        results += check_docker()  # [] when Docker isn't installed
     return results
 
 

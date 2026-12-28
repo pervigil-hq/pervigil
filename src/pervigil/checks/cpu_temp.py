@@ -63,38 +63,43 @@ def check_cpu_temp(warn_at: float, crit_at: float, hwmon_dir: Path = HWMON) -> l
       - a CPU sensor exists but none of its readings can be used:
           status UNKNOWN, value None, detail starting with "can't read"
     """
-    # TODO 1: Find the CPU sensor folders.
-    #   - hwmon_dir.glob("hwmon*") gives every sensor folder (like `ls /sys/class/hwmon`).
-    #   - Read each folder's "name" file: (folder / "name").read_text().strip()
-    #   - Keep only folders whose name is in CPU_DRIVERS.
-    #   - If the name file can't be read (OSError), skip that folder.
-    #   - If no CPU folder is found: return []   (nothing to watch, e.g. a VM)
-    #   Hint: a list of (driver_name, folder) pairs is handy for the next steps.
-
-    # TODO 2: Read every temperature in those folders.
-    #   - folder.glob("temp*_input") gives temp1_input, temp3_input, ...
-    #   - int(text) turns "42000\n" into 42000 (int() ignores the newline),
-    #     then divide by 1000 for °C.
-    #   - Collect (celsius, driver_name, label) for each reading. TODO 3 finds the label.
-
-    # TODO 3: Find the label for each reading.
-    #   - temp3_input's label lives in temp3_label in the same folder.
-    #     input_file.name.replace("_input", "_label") gives the label's file name.
-    #   - No label file? Use the short name instead: "temp3"
-    #     (input_file.name.removesuffix("_input")).
-
-    # TODO 4: Don't let one bad file break the check.
-    #   - Reading can fail (OSError) and int() can fail on odd text (ValueError).
-    #     Catch both with  except (OSError, ValueError):  and skip that reading.
-    #   - If *no* reading was usable: return a list with one UNKNOWN Result,
-    #     value None, detail like "can't read a CPU temperature from k10temp".
-
-    # TODO 5: Build the Result from the hottest reading.
-    #   - max() on a list of tuples compares the first item first, so with
-    #     (celsius, driver, label) tuples, max(readings) is the hottest one.
-    #   - Round to 1 decimal. Use status_for_percent for the status: despite its
-    #     name it only compares a number with two thresholds, so it works for °C too.
-    #   - detail: f"{value:.1f} °C ({driver} {label})"
-    #   - Remember the function returns a *list*: [Result(...)]
-
-    raise NotImplementedError("TODO: write check_cpu_temp (see TODO 1-5)")
+    # Finds the CPU sensor folders, if not found returns safely.
+    cpu_folders = []
+    for folder in hwmon_dir.glob("hwmon*"):
+        try:
+            name = (folder / "name").read_text().strip()
+        except OSError:
+            continue
+        if name in CPU_DRIVERS:
+            cpu_folders.append((name, folder))
+    if not cpu_folders:
+        return []
+    # reads every temp value in those folders and finds corresponding label.
+    readings = []
+    for driver, folder in cpu_folders:
+        for input_file in folder.glob("temp*_input"):
+            try:
+                celsius = int(input_file.read_text()) / 1000
+            except (OSError, ValueError):
+                continue
+            label_file = folder / input_file.name.replace("_input", "_label")
+            try:
+                label = label_file.read_text().strip()
+            except OSError:
+                label = input_file.name.removesuffix("_input")
+            readings.append((celsius, driver, label))
+    # No usable reading at all: report UNKNOWN, not a guess.
+    if not readings:
+        return [
+            Result(
+                "cpu_temp",
+                Status.UNKNOWN,
+                None,
+                f"can't read a CPU temperature from {cpu_folders[0][0]}",
+            )
+        ]
+    # Builds the result based on the hottest readings.
+    celsius, driver, label = max(readings)
+    value = round(celsius, 1)
+    status = status_for_percent(value, warn_at, crit_at)
+    return [Result("cpu_temp", status, value, f"{value:.1f} °C ({driver} {label})")]

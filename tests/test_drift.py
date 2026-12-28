@@ -1,4 +1,4 @@
-"""Tests for drift detection: reading ss output, the baseline file, comparing, the command."""
+"""Tests for drift detection: reading ports and units, comparing, the baseline, the command."""
 
 import ipaddress
 import json
@@ -6,11 +6,14 @@ import sys
 
 import pytest
 
-from pervigil import cli, ports
+from pervigil import cli, ports, snapshot, units
 from pervigil.baseline import BaselineError, load_baseline, save_baseline
-from pervigil.drift import check_drift, compare_ports, is_ignored
-from pervigil.ports import PortsError, high_port_range, list_ports, parse_ports, run_ss
+from pervigil.checks.docker import DockerError
+from pervigil.drift import check_drift, compare, is_ignored
+from pervigil.ports import PortsError, high_port_range, parse_ports, run_ss
 from pervigil.result import Status
+from pervigil.snapshot import Snapshot, container_entries, take_snapshot
+from pervigil.units import UnitsError, list_units, parse_units
 
 HIGH = (32768, 60999)
 # An example address from Tailscale's range, calculated so that no address that looks
@@ -29,10 +32,14 @@ tcp   LISTEN 0      4096                     *:8096             *:*
 """
 
 
-def compare(before, now, ignore=()):
-    """Compare two port lists; returns (status, text) pairs, easy to read in an assert."""
-    changes = compare_ports(before, now, list(ignore), HIGH)
+def compare_section(section, before, now, ignore=()):
+    """Compare one section; returns (status, text) pairs, easy to read in an assert."""
+    changes = compare({section: before}, Snapshot({section: now}), list(ignore), HIGH)
     return [(change.status, change.text) for change in changes]
+
+
+def compare_ports(before, now, ignore=()):
+    return compare_section("ports", before, now, ignore)
 
 
 # --- reading ss ----------------------------------------------------------------
@@ -67,11 +74,65 @@ def test_ss_problems_become_ports_error(monkeypatch):
         run_ss()
 
 
+# --- reading units and containers -------------------------------------------------
+
+
+def test_parse_units_leaves_out_snap_revisions():
+    names = ["ssh.service", "snap-core24-2322.mount", "snap-core24-2307.mount", "snap-x-x1.mount"]
+    output = json.dumps([{"unit_file": name, "state": "enabled"} for name in names])
+    assert parse_units(output) == ["snap-core24.mount", "snap-x.mount", "ssh.service"]
+
+
+@pytest.mark.parametrize("output", ["not json", "[1]", '[{"name": "x"}]', "3"])
+def test_odd_systemctl_answer(output):
+    with pytest.raises(UnitsError, match="can't read"):
+        parse_units(output)
+
+
+def test_systemctl_problems_become_units_error(monkeypatch):
+    monkeypatch.setattr(units, "SYSTEMCTL", ["no-such-program-pervigil-test"])
+    with pytest.raises(UnitsError, match="not found"):
+        list_units()
+    monkeypatch.setattr(units, "SYSTEMCTL", [sys.executable, "-c", "raise SystemExit('broken')"])
+    with pytest.raises(UnitsError, match=r"exit 1\): broken"):
+        list_units()
+
+
+def test_container_entries_use_the_image_name():
+    infos = [
+        {"Name": "/web", "Image": "sha256:abc", "Config": {"Image": "nginx:1.29"}},
+        {"Name": "/db", "Config": {"Image": "postgres:17"}},
+    ]
+    assert container_entries(infos) == ["db postgres:17", "web nginx:1.29"]
+
+
+@pytest.fixture
+def fake_readers(monkeypatch):
+    monkeypatch.setattr(snapshot, "list_ports", lambda: ["tcp 0.0.0.0:22"])
+    monkeypatch.setattr(snapshot, "list_units", lambda: ["ssh.service"])
+    monkeypatch.setattr(snapshot, "list_containers", lambda: None)  # Docker not installed
+
+
+def test_snapshot_without_docker(fake_readers):
+    assert take_snapshot().sections["containers"] == []
+    assert "containers" not in take_snapshot(docker_enabled=False).sections
+
+
+def test_snapshot_keeps_the_other_sections_when_one_fails(fake_readers, monkeypatch):
+    def broken():
+        raise DockerError("permission denied")
+
+    monkeypatch.setattr(snapshot, "list_containers", broken)
+    now = take_snapshot()
+    assert list(now.sections) == ["ports", "units"]
+    assert now.problems == {"containers": "permission denied"}
+
+
 # --- comparing -------------------------------------------------------------------
 
 
 def test_no_difference():
-    assert compare(["tcp 0.0.0.0:22"], ["tcp 0.0.0.0:22"]) == []
+    assert compare_ports(["tcp 0.0.0.0:22"], ["tcp 0.0.0.0:22"]) == []
 
 
 @pytest.mark.parametrize(
@@ -92,7 +153,7 @@ def test_no_difference():
     ],
 )
 def test_new_port_is_judged_by_who_can_reach_it(entry, status, who):
-    [(found, text)] = compare([], [entry])
+    [(found, text)] = compare_ports([], [entry])
     assert found == status
     assert text.startswith(f"new port {entry} (") and who in text
 
@@ -100,7 +161,7 @@ def test_new_port_is_judged_by_who_can_reach_it(entry, status, who):
 def test_most_serious_change_comes_first():
     before = ["tcp 0.0.0.0:80"]
     now = ["tcp 127.0.0.1:9000", "tcp 10.0.0.5:9000"]
-    assert [status for status, _ in compare(before, now)] == [
+    assert [status for status, _ in compare_ports(before, now)] == [
         Status.CRIT,
         Status.WARN,
         Status.WARN,
@@ -109,11 +170,11 @@ def test_most_serious_change_comes_first():
 
 def test_moved_high_port_is_not_a_change():
     # Tailscale after a reboot: same address, another random port.
-    assert compare([f"tcp {TAILNET}:47737"], [f"tcp {TAILNET}:51002"]) == []
+    assert compare_ports([f"tcp {TAILNET}:47737"], [f"tcp {TAILNET}:51002"]) == []
 
 
 def test_extra_high_port_is_reported_even_when_another_one_moved():
-    changes = compare(["tcp 0.0.0.0:40000"], ["tcp 0.0.0.0:41000", "tcp 0.0.0.0:42000"])
+    changes = compare_ports(["tcp 0.0.0.0:40000"], ["tcp 0.0.0.0:41000", "tcp 0.0.0.0:42000"])
     assert len(changes) == 1
     assert changes[0][0] == Status.CRIT
 
@@ -127,16 +188,63 @@ def test_extra_high_port_is_reported_even_when_another_one_moved():
     ],
 )
 def test_these_are_not_moved_ports(before, now):
-    assert len(compare([before], [now])) == 2
+    assert len(compare_ports([before], [now])) == 2
 
 
-def test_ignore_patterns():
-    assert is_ignored("tcp 127.0.0.1:12269", ["tcp 127.0.0.1:*"])
-    assert is_ignored("tcp [::1]:631", ["tcp [::1]:631"])
-    assert not is_ignored("tcp 127.0.0.1:80", ["tcp 127.0.0.1:8"])  # must match completely
-    assert not is_ignored("tcp 127x0.0.1:80", ["tcp 127.0.0.1:80"])  # "." is just a dot
-    # Works on both sides: a port already in the baseline doesn't become "gone".
-    assert compare(["tcp 127.0.0.1:1"], ["tcp 127.0.0.1:2"], ["tcp 127.0.0.1:*"]) == []
+def test_units():
+    changes = compare_section(
+        "units", ["cron.service", "ssh.service"], ["evil.timer", "ssh.service"]
+    )
+    assert changes == [
+        (Status.WARN, "unit now enabled evil.timer"),
+        (Status.WARN, "unit no longer enabled cron.service"),
+    ]
+
+
+def test_containers():
+    before = ["db postgres:16", "old busybox", "web nginx:1.29"]
+    now = ["db postgres:17", "miner evil/miner:latest", "web nginx:1.29"]
+    assert compare_section("containers", before, now) == [
+        (Status.WARN, "container db changed image: postgres:16 -> postgres:17"),
+        (Status.WARN, "new container miner (evil/miner:latest)"),
+        (Status.WARN, "container gone old"),
+    ]
+
+
+def test_section_that_cannot_be_read_is_unknown_not_gone():
+    approved = {"ports": [], "containers": ["db postgres:17"]}
+    now = Snapshot({"ports": ["tcp *:4444"]}, {"containers": "permission denied"})
+    changes = compare(approved, now, [], HIGH)
+    assert [change.status for change in changes] == [Status.CRIT, Status.UNKNOWN]
+    assert changes[1].text == "can't check containers: permission denied"
+
+
+def test_section_missing_on_one_side():
+    # Never approved: say so. Turned off in the config: say nothing.
+    assert compare({}, Snapshot({"containers": ["a b"]}), [])[0].status == Status.UNKNOWN
+    assert compare({"containers": ["a b"]}, Snapshot({}), []) == []
+
+
+@pytest.mark.parametrize(
+    "section, entry, pattern, expected",
+    [
+        ("ports", "tcp 127.0.0.1:12269", "tcp 127.0.0.1:*", True),
+        ("ports", "tcp [::1]:631", "tcp [::1]:631", True),
+        ("ports", "tcp 127.0.0.1:80", "tcp 127.0.0.1:8", False),  # must match completely
+        ("ports", "tcp 127x0.0.1:80", "tcp 127.0.0.1:80", False),  # "." is just a dot
+        ("units", "apt-daily.timer", "unit apt-*", True),
+        ("units", "apt-daily.timer", "container apt-*", False),
+        ("containers", "test-1 busybox", "container test-1", True),  # the image doesn't matter
+        ("containers", "web test-1", "container test-1", False),
+    ],
+)
+def test_ignore_patterns(section, entry, pattern, expected):
+    assert is_ignored(section, entry, [pattern]) is expected
+
+
+def test_ignore_works_on_both_sides():
+    # A port already in the baseline doesn't become "gone".
+    assert compare_ports(["tcp 127.0.0.1:1"], ["tcp 127.0.0.1:2"], ["tcp 127.0.0.1:*"]) == []
 
 
 # --- the baseline file ---------------------------------------------------------------
@@ -144,13 +252,14 @@ def test_ignore_patterns():
 
 def test_save_and_load(tmp_path):
     path = tmp_path / "new-folder" / "baseline.json"
-    save_baseline(path, ["tcp 0.0.0.0:22"])
-    assert load_baseline(path).ports == ["tcp 0.0.0.0:22"]
+    first = {"ports": ["tcp 0.0.0.0:22"], "units": ["ssh.service"], "containers": []}
+    save_baseline(path, first)
+    assert load_baseline(path).sections == first
     assert path.stat().st_mode & 0o777 == 0o600
 
-    save_baseline(path, ["tcp 0.0.0.0:80"])
-    assert load_baseline(path).ports == ["tcp 0.0.0.0:80"]
-    assert load_baseline(path.with_name("baseline.previous.json")).ports == ["tcp 0.0.0.0:22"]
+    save_baseline(path, {"ports": []})  # a section can be missing
+    assert load_baseline(path).sections == {"ports": []}
+    assert load_baseline(path.with_name("baseline.previous.json")).sections == first
 
 
 @pytest.mark.parametrize(
@@ -160,8 +269,9 @@ def test_save_and_load(tmp_path):
         b"\xff\xfe",
         b"[]",
         b'{"version": 99, "approved": "x", "ports": []}',
-        b'{"version": 1, "approved": "x"}',
+        b'{"version": 1, "ports": []}',
         b'{"version": 1, "approved": "x", "ports": [1]}',
+        b'{"version": 1, "approved": "x", "units": "ssh"}',
     ],
 )
 def test_damaged_baseline(tmp_path, content):
@@ -169,39 +279,29 @@ def test_damaged_baseline(tmp_path, content):
     path.write_bytes(content)
     with pytest.raises(BaselineError):
         load_baseline(path)
-    assert check_drift(path, [], ports=list).status == Status.UNKNOWN
+    assert check_drift(path, [], Snapshot({})).status == Status.UNKNOWN
 
 
 # --- the result in `pervigil collect` ----------------------------------------------------
 
 
 def test_result_without_baseline_is_unknown(tmp_path):
-    result = check_drift(tmp_path / "none.json", [], ports=list)
+    result = check_drift(tmp_path / "none.json", [], Snapshot({}))
     assert result.status == Status.UNKNOWN
     assert "pervigil drift" in result.detail
 
 
 def test_result_ok_and_changed(tmp_path):
     path = tmp_path / "baseline.json"
-    save_baseline(path, ["tcp 0.0.0.0:22"])
-    result = check_drift(path, [], ports=lambda: ["tcp 0.0.0.0:22"])
+    save_baseline(path, {"ports": ["tcp 0.0.0.0:22"]})
+    result = check_drift(path, [], Snapshot({"ports": ["tcp 0.0.0.0:22"]}))
     assert (result.status, result.value) == (Status.OK, 0)
 
     many = ["tcp 0.0.0.0:22", *(f"tcp 127.0.0.1:{n}" for n in range(1, 7)), "tcp *:4444"]
-    result = check_drift(path, [], ports=lambda: many)
+    result = check_drift(path, [], Snapshot({"ports": many}))
     assert (result.status, result.value) == (Status.CRIT, 7)
     assert result.detail.startswith("new port tcp *:4444")
     assert result.detail.endswith("; +2 more")
-
-
-def test_result_when_ss_fails_is_unknown(tmp_path):
-    def broken():
-        raise PortsError("ss not found")
-
-    path = tmp_path / "baseline.json"
-    save_baseline(path, [])
-    result = check_drift(path, [], ports=broken)
-    assert (result.status, result.value) == (Status.UNKNOWN, None)
 
 
 # --- the drift command -----------------------------------------------------------------------
@@ -209,10 +309,10 @@ def test_result_when_ss_fails_is_unknown(tmp_path):
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    """A pretend server: change server.ports to open and close ports."""
+    """A pretend server: change server.now to change what is running on it."""
 
     class Server:
-        ports = ["tcp 0.0.0.0:22"]
+        now = Snapshot({"ports": ["tcp 0.0.0.0:22"], "units": ["ssh.service"]})
         baseline = tmp_path / "baseline.json"
 
         def drift(self, *options):
@@ -222,14 +322,15 @@ def server(tmp_path, monkeypatch):
     config.write_text("")
     server = Server()
     monkeypatch.setattr(cli, "BASELINE_PATH", server.baseline)
-    monkeypatch.setattr(cli, "list_ports", lambda: server.ports)
+    monkeypatch.setattr(cli, "take_snapshot", lambda docker_enabled: server.now)
     return server
 
 
 def test_looking_never_approves(server, capsys):
     assert server.drift() == 0
     assert server.drift("--diff") == 0
-    assert "tcp 0.0.0.0:22" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "tcp 0.0.0.0:22" in out and "ssh.service" in out and "No baseline yet" in out
     assert not server.baseline.exists()
 
 
@@ -238,13 +339,32 @@ def test_approve_then_change_then_approve(server, capsys):
     server.drift()
     assert "0 change(s)" in capsys.readouterr().out
 
-    server.ports = ["tcp 0.0.0.0:22", "tcp 0.0.0.0:4444"]
+    server.now = Snapshot({"ports": ["tcp 0.0.0.0:22", "tcp 0.0.0.0:4444"], "units": []})
     server.drift()
-    assert "CRIT  new port tcp 0.0.0.0:4444" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "CRIT    new port tcp 0.0.0.0:4444" in out
+    assert "WARN    unit no longer enabled ssh.service" in out
 
     server.drift("--approve")  # shows what it accepts
     assert "new port tcp 0.0.0.0:4444" in capsys.readouterr().out
-    assert json.loads(server.baseline.read_text())["ports"] == server.ports
+    assert load_baseline(server.baseline).sections == server.now.sections
+
+
+def test_new_section_is_shown_in_full_before_approving(server, capsys):
+    server.drift("--approve")
+    capsys.readouterr()
+    server.now = Snapshot({**server.now.sections, "containers": ["web nginx"]})
+    server.drift()
+    out = capsys.readouterr().out
+    assert "  web nginx" in out and "containers were never approved" in out
+    assert "ssh.service" not in out  # approved already, so not listed again
+
+
+def test_cannot_approve_half_a_snapshot(server, capsys):
+    server.now = Snapshot({"ports": []}, {"units": "systemctl not found"})
+    assert server.drift("--approve") == 1
+    assert "not approved: can't read units" in capsys.readouterr().err
+    assert not server.baseline.exists()
 
 
 def test_damaged_baseline_is_an_error_until_approved(server, capsys):
@@ -252,7 +372,7 @@ def test_damaged_baseline_is_an_error_until_approved(server, capsys):
     assert server.drift() == 1
     assert "not valid JSON" in capsys.readouterr().err
     assert server.drift("--approve") == 0
-    assert load_baseline(server.baseline).ports == server.ports
+    assert load_baseline(server.baseline).sections == server.now.sections
 
 
 def test_diff_and_approve_together_is_refused(server):
@@ -261,5 +381,8 @@ def test_diff_and_approve_together_is_refused(server):
 
 
 def test_real_machine():
-    # Needs ss, which Ubuntu and Debian (and GitHub's runners) have.
-    assert all(entry.startswith(("tcp ", "udp ")) for entry in list_ports())
+    # Needs ss and systemctl, which Ubuntu and Debian (and GitHub's runners) have.
+    now = take_snapshot(docker_enabled=False)
+    assert now.problems == {}
+    assert all(entry.startswith(("tcp ", "udp ")) for entry in now.sections["ports"])
+    assert now.sections["units"]

@@ -21,9 +21,9 @@ from pervigil.checks.docker import check_docker
 from pervigil.checks.memory import check_memory
 from pervigil.checks.updates import check_reboot, check_updates
 from pervigil.config import Config, ConfigError, load_config
-from pervigil.drift import check_drift, compare_ports, is_ignored
-from pervigil.ports import PortsError, high_port_range, list_ports
+from pervigil.drift import check_drift, compare, is_ignored
 from pervigil.result import Result, worst
+from pervigil.snapshot import take_snapshot
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,7 +68,8 @@ def run_checks(config: Config) -> list[Result]:
     backups = config.backups
     results += check_backups(backups.paths, backups.warn_hours, backups.crit_hours)
     if config.drift.enabled:
-        results.append(check_drift(BASELINE_PATH, config.drift.ignore))
+        now = take_snapshot(config.docker.enabled)
+        results.append(check_drift(BASELINE_PATH, config.drift.ignore, now))
     return results
 
 
@@ -83,7 +84,8 @@ def format_table(results: list[Result]) -> str:
 
 def run_drift(config: Config, approve: bool) -> int:
     """The drift command: show the changes and, with approve, save the current state."""
-    ports = list_ports()
+    ignore = config.drift.ignore
+    now = take_snapshot(config.docker.enabled)
     try:
         baseline = load_baseline(BASELINE_PATH)
     except BaselineError as e:
@@ -92,26 +94,36 @@ def run_drift(config: Config, approve: bool) -> int:
         # Approving is also the way to repair a damaged baseline.
         print(f"replacing the old baseline: {e}")
         baseline = None
+    approved = baseline.sections if baseline else {}
+
+    # Show a section that was never approved in full, because all of it would be approved.
+    for section, entries in now.sections.items():
+        if section not in approved:
+            print(f"{section} now ({len(entries)}):")
+            for entry in entries:
+                ignored = is_ignored(section, entry, ignore)
+                print(f"  {entry}{'  (ignored by your config)' if ignored else ''}")
 
     if baseline is None:
-        # Nothing to compare with: show everything, because everything would be approved.
-        print("Open ports now:")
-        for entry in ports:
-            note = "  (ignored by your config)" if is_ignored(entry, config.drift.ignore) else ""
-            print(f"  {entry}{note}")
+        for section, problem in now.problems.items():
+            print(f"can't check {section}: {problem}")
+        question = "No baseline yet. If all of this belongs here"
     else:
-        changes = compare_ports(baseline.ports, ports, config.drift.ignore, high_port_range())
+        changes = compare(approved, now, ignore)
         print(f"{len(changes)} change(s) since the baseline of {baseline.approved}")
         for change in changes:
-            print(f"  {change.status.value.upper():5} {change.text}")
+            print(f"  {change.status.value.upper():7} {change.text}")
+        question = "If all of this was expected" if changes else None
 
     if approve:
-        save_baseline(BASELINE_PATH, ports)
-        print(f"Approved: {len(ports)} open ports are the new baseline.")
-    elif baseline is None:
-        print("No baseline yet. If all of this belongs here: pervigil drift --approve")
-    elif changes:
-        print("If all of this was expected: pervigil drift --approve")
+        if now.problems:
+            # Half a baseline would report the missing half as new later on.
+            raise BaselineError(f"not approved: can't read {', '.join(now.problems)} (see above)")
+        save_baseline(BASELINE_PATH, now.sections)
+        counts = ", ".join(f"{len(entries)} {name}" for name, entries in now.sections.items())
+        print(f"Approved as the new baseline: {counts}.")
+    elif question:
+        print(f"{question}: pervigil drift --approve")
     return 0
 
 
@@ -145,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "drift":
         try:
             return run_drift(config, approve=args.approve)
-        except (BaselineError, PortsError) as e:
+        except BaselineError as e:
             print(f"pervigil: {e}", file=sys.stderr)
             return 1
     return 0

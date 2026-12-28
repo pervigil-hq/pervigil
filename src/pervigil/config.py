@@ -62,7 +62,7 @@ class BackupsConfig:
 @dataclass(frozen=True)
 class DriftConfig:
     enabled: bool = True
-    ignore: list[str] = field(default_factory=list)  # e.g. ["tcp 127.0.0.1:*"]
+    ignore: list[str] = field(default_factory=list)  # e.g. ["tcp 127.0.0.1:*", "unit apt-*"]
 
 
 @dataclass(frozen=True)
@@ -189,16 +189,18 @@ def _check_paths(paths: list[str], name: str) -> None:
 
 
 def _check_ignore(patterns: list[str], name: str) -> None:
-    """Ignore patterns look like the ports in the drift report: "tcp 127.0.0.1:8080".
+    """Ignore patterns start with what they are about: "tcp", "udp", "unit" or "container".
 
-    A pattern without the protocol would never match anything, so say so right away.
+    A pattern without that word would never match anything, so say so right away.
     """
+    kinds = ("tcp ", "udp ", "unit ", "container ")
     if not isinstance(patterns, list):
         raise ConfigError(f"[{name}] ignore must be a list, got {patterns!r}")
     for pattern in patterns:
-        if not isinstance(pattern, str) or not pattern.startswith(("tcp ", "udp ", "* ")):
+        if not isinstance(pattern, str) or not pattern.startswith(kinds):
             raise ConfigError(
-                f'[{name}] ignore needs entries like "tcp 127.0.0.1:8080", got {pattern!r}'
+                f'[{name}] ignore needs entries like "tcp 127.0.0.1:8080" or '
+                f'"unit apt-*", got {pattern!r}'
             )
 
 

@@ -53,12 +53,20 @@ class DockerConfig:
 
 
 @dataclass(frozen=True)
+class BackupsConfig:
+    paths: list[str] = field(default_factory=list)  # empty: the check is off
+    warn_hours: float = 26  # a daily backup plus two hours of slack
+    crit_hours: float = 50  # two daily backups missed
+
+
+@dataclass(frozen=True)
 class Config:
     disk: DiskConfig = field(default_factory=DiskConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     cpu_temp: CpuTempConfig = field(default_factory=CpuTempConfig)
     docker: DockerConfig = field(default_factory=DockerConfig)
+    backups: BackupsConfig = field(default_factory=BackupsConfig)
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -80,13 +88,21 @@ def load_config(path: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path} is not valid TOML: {e}") from None
 
-    _reject_unknown(raw, {"disk", "memory", "updates", "cpu_temp", "docker"}, where="top level")
+    _reject_unknown(raw, {f.name for f in fields(Config)}, where="top level")
     disk = _build_section(DiskConfig, raw.get("disk", {}), "disk")
     memory = _build_section(MemoryConfig, raw.get("memory", {}), "memory")
     updates = _build_section(UpdatesConfig, raw.get("updates", {}), "updates")
     cpu_temp = _build_section(CpuTempConfig, raw.get("cpu_temp", {}), "cpu_temp")
     docker = _build_section(DockerConfig, raw.get("docker", {}), "docker")
-    return Config(disk=disk, memory=memory, updates=updates, cpu_temp=cpu_temp, docker=docker)
+    backups = _build_section(BackupsConfig, raw.get("backups", {}), "backups")
+    return Config(
+        disk=disk,
+        memory=memory,
+        updates=updates,
+        cpu_temp=cpu_temp,
+        docker=docker,
+        backups=backups,
+    )
 
 
 def _build_section(cls, values: dict, name: str):
@@ -99,6 +115,10 @@ def _build_section(cls, values: dict, name: str):
         _check_thresholds(section.warn_percent, section.crit_percent, name)
     if hasattr(section, "warn_celsius"):
         _check_celsius(section.warn_celsius, section.crit_celsius, name)
+    if hasattr(section, "warn_hours"):
+        _check_hours(section.warn_hours, section.crit_hours, name)
+    if hasattr(section, "paths"):
+        _check_paths(section.paths, name)
     if hasattr(section, "warn_count"):
         _check_count(section.warn_count, name)
     if hasattr(section, "enabled") and not isinstance(section.enabled, bool):
@@ -112,12 +132,16 @@ def _reject_unknown(values: dict, allowed: set[str], where: str) -> None:
         raise ConfigError(f"unknown setting(s) in {where}: {', '.join(unknown)}")
 
 
-def _check_thresholds(warn: float, crit: float, name: str) -> None:
-    """Thresholds must be numbers between 0 and 100, and warn must come before crit."""
+def _check_numbers(warn: float, crit: float, name: str) -> None:
     for value in (warn, crit):
         # bool is a subclass of int in Python, so `true` would sneak through without this
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ConfigError(f"[{name}] thresholds must be numbers, got {value!r}")
+
+
+def _check_thresholds(warn: float, crit: float, name: str) -> None:
+    """Thresholds must be numbers between 0 and 100, and warn must come before crit."""
+    _check_numbers(warn, crit, name)
     if not 0 <= warn < crit <= 100:
         raise ConfigError(
             f"[{name}] needs 0 <= warn_percent < crit_percent <= 100 (got {warn} and {crit})"
@@ -126,13 +150,31 @@ def _check_thresholds(warn: float, crit: float, name: str) -> None:
 
 def _check_celsius(warn: float, crit: float, name: str) -> None:
     """Temperature thresholds: numbers, warn below crit, and crit at most 150 °C."""
-    for value in (warn, crit):
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ConfigError(f"[{name}] thresholds must be numbers, got {value!r}")
+    _check_numbers(warn, crit, name)
     if not 0 < warn < crit <= 150:
         raise ConfigError(
             f"[{name}] needs 0 < warn_celsius < crit_celsius <= 150 (got {warn} and {crit})"
         )
+
+
+def _check_hours(warn: float, crit: float, name: str) -> None:
+    """Age thresholds: numbers above 0, warn before crit. No upper limit (monthly backups)."""
+    _check_numbers(warn, crit, name)
+    if not 0 < warn < crit:
+        raise ConfigError(f"[{name}] needs 0 < warn_hours < crit_hours (got {warn} and {crit})")
+
+
+def _check_paths(paths: list[str], name: str) -> None:
+    """Paths must be a list of full paths.
+
+    Without the list check, paths = "/mnt" would be read letter by letter: "/", "m", ...
+    A relative path would depend on the folder Pervigil happens to be started from.
+    """
+    if not isinstance(paths, list):
+        raise ConfigError(f'[{name}] paths must be a list, like ["/some/path"], got {paths!r}')
+    for path in paths:
+        if not isinstance(path, str) or not path.startswith(("/", "~/")):
+            raise ConfigError(f"[{name}] paths must be full paths starting with /, got {path!r}")
 
 
 def _check_count(count: int, name: str) -> None:

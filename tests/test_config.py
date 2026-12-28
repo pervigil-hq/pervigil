@@ -41,6 +41,13 @@ def test_cpu_temp_thresholds(tmp_path):
     assert (cfg.cpu_temp.warn_celsius, cfg.cpu_temp.crit_celsius) == (70, 85)
 
 
+def test_backups_are_off_until_paths_are_set(tmp_path):
+    assert Config().backups.paths == []
+    cfg = load_config(write(tmp_path, '[backups]\npaths = ["/srv/b", "~/b/*.zip"]\n'))
+    assert cfg.backups.paths == ["/srv/b", "~/b/*.zip"]
+    assert (cfg.backups.warn_hours, cfg.backups.crit_hours) == (26, 50)
+
+
 def test_docker_check_can_be_turned_off(tmp_path):
     assert Config().docker.enabled is True
     cfg = load_config(write(tmp_path, "[docker]\nenabled = false\n"))
@@ -72,6 +79,13 @@ def test_explicit_path_must_exist(tmp_path):
         ("[cpu_temp]\ncrit_celsius = 200\n", "<= 150"),
         ('[cpu_temp]\nwarn_celsius = "hot"\n', "must be numbers"),
         ("[docker]\nenabled = 0\n", "true or false"),
+        ("[backups]\nwarn_hours = 60\n", "warn_hours < crit_hours"),
+        ("[backups]\nwarn_hours = 0\n", "warn_hours < crit_hours"),
+        ("[backups]\ncrit_hours = true\n", "must be numbers"),
+        ('[backups]\npaths = "/srv/b"\n', "must be a list"),
+        ('[backups]\npaths = ["backups"]\n', "full paths"),
+        ("[backups]\npaths = [1]\n", "full paths"),
+        ('[disk]\npaths = "/mnt"\n', "must be a list"),
     ],
 )
 def test_bad_config_is_rejected_with_a_clear_message(tmp_path, text, message):

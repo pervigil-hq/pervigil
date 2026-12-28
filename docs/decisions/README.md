@@ -8,6 +8,7 @@ Numbered in order; never renumbered. A decision that changes later gets a new re
 |---|---|---|
 | [0001](0001-llm-never-decides-severity.md) | The language model never decides severity | Accepted |
 | [0002](0002-standard-library-only.md) | Standard library only, no runtime dependencies | Accepted |
+| [0003](0003-docker-api-read-only-no-docker-group.md) | Read Docker through its API, GET only, never ask for the docker group | Accepted |
 
 ## Template
 

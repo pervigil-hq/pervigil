@@ -61,6 +61,11 @@ def status_for_percent(percent: float, warn_at: float, crit_at: float) -> Status
     return Status.OK
 
 
+def severity(status: Status) -> int:
+    """How serious a status is, as a number: higher is worse. Useful for sorting."""
+    return _SEVERITY[status]
+
+
 def worst(results: list[Result]) -> Status:
     """The most serious status among the results (OK if the list is empty)."""
-    return max((r.status for r in results), key=_SEVERITY.__getitem__, default=Status.OK)
+    return max((r.status for r in results), key=severity, default=Status.OK)

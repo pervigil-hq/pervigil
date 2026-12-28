@@ -20,6 +20,7 @@ One person looking after one Linux server: homelabbers, self-hosters, students, 
 - **Optional AI narration:** if a local LLM is configured (Ollama or any OpenAI-compatible endpoint), it rewrites the digest in plain English. Off by default.
 - **Alerts:** push on critical, on recovery, and a reminder if something stays broken.
 - **Install:** one script, runs from cron as a normal user. Ubuntu 24.04+ / Debian 12+.
+- **Docker:** the container check needs access to the Docker socket. Pervigil never asks for it: membership of the `docker` group is as powerful as root. Without access the check reports UNKNOWN (turn it off with `[docker] enabled = false`); without Docker installed it is skipped. See [decision 0003](docs/decisions/0003-docker-api-read-only-no-docker-group.md).
 
 ## What makes it different
 1. **The script decides, the AI only words it.** Severity is fixed code, never the model's opinion.
@@ -68,7 +69,6 @@ Each check is a small function returning the same shape: `Result(name, status, v
 Small pull requests, one feature each. Most code is written with an AI assistant (Claude); the maintainer writes some pieces by hand, and **reviews every pull request, including a short "how it works" section, before merging it** (AI-assisted development, human-reviewed code). Commits written with Claude say so in a `Co-Authored-By` line. Design choices get a short decision record in [`docs/decisions/`](docs/decisions/). Security reports: see [SECURITY.md](SECURITY.md).
 
 ## Open questions
-- Exact container checks without Docker installed (skip cleanly?).
 - Python version floor: 3.11 (Debian 12) vs 3.12 (Ubuntu 24.04).
 - Notification channels beyond ntfy (email? Discord?) after v0.1.
 

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from pervigil import __version__
+from pervigil.checks.backups import check_backups
 from pervigil.checks.cpu_temp import check_cpu_temp
 from pervigil.checks.disk import check_disk
 from pervigil.checks.docker import check_docker
@@ -52,12 +53,16 @@ def run_checks(config: Config) -> list[Result]:
     results.append(check_reboot())
     if config.docker.enabled:
         results += check_docker()  # [] when Docker isn't installed
+    backups = config.backups
+    results += check_backups(backups.paths, backups.warn_hours, backups.crit_hours)
     return results
 
 
 def format_table(results: list[Result]) -> str:
     """Human-readable output: one line per check, worst status at the end."""
-    lines = [f"{r.status.value.upper():8} {r.check:20} {r.detail}" for r in results]
+    # Names like "backup:/srv/backups/config" can be long: widen the column to fit.
+    width = max([20, *(len(r.check) for r in results)])
+    lines = [f"{r.status.value.upper():8} {r.check:{width}} {r.detail}" for r in results]
     lines.append(f"overall: {worst(results).value}")
     return "\n".join(lines)
 

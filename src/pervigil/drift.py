@@ -8,10 +8,13 @@ person can know that, so Pervigil reports every difference and a person approves
     pervigil drift --approve   make the current state the new baseline
 
 How serious a change is follows fixed rules:
-    new port that other machines can reach   CRIT
-    new port only on this machine            WARN
-    new port only on your Tailscale network  WARN
-    a port that disappeared                  WARN
+    new port that other machines can reach       CRIT
+    new port only on this machine                WARN
+    new port only on your Tailscale network      WARN
+    a port that disappeared                      WARN
+    a unit that is newly enabled, or no longer   WARN
+    a container that is new, gone, or uses another image   WARN
+    a section we can't read or never approved    UNKNOWN
 
 Ports that move
 ---------------
@@ -26,15 +29,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pervigil.baseline import BaselineError, load_baseline
-from pervigil.ports import (
-    PortsError,
-    high_port_range,
-    is_high_port,
-    is_loopback,
-    is_tailscale,
-    list_ports,
-)
+from pervigil.ports import high_port_range, is_high_port, is_loopback, is_tailscale
 from pervigil.result import Result, Status, severity
+from pervigil.snapshot import SECTIONS, Snapshot
 
 MAX_NAMED = 5  # name at most this many changes in the result, then "+N more"
 
@@ -45,25 +42,54 @@ class Change:
     text: str  # e.g. "new port tcp 0.0.0.0:4444 (other machines can reach it)"
 
 
-def compare_ports(
-    before: list[str], now: list[str], ignore: list[str], high_ports: tuple[int, int]
+def compare(
+    approved: dict[str, list[str]],
+    now: Snapshot,
+    ignore: list[str],
+    high_ports: tuple[int, int] | None = None,
 ) -> list[Change]:
-    """List the differences between two port lists, most serious first."""
-    # Applied to both sides, so a new ignore rule works at once, without a new approval.
-    old = {entry for entry in before if not is_ignored(entry, ignore)}
-    current = {entry for entry in now if not is_ignored(entry, ignore)}
-    new, gone = _without_moved_ports(current - old, old - current, high_ports)
-
-    changes = [_new_port(entry) for entry in sorted(new)]
-    changes += [Change(Status.WARN, f"port gone {entry}") for entry in sorted(gone)]
+    """List every difference between the approved sections and now, most serious first."""
+    changes = []
+    for section in SECTIONS:
+        if section in now.problems:
+            changes.append(
+                Change(Status.UNKNOWN, f"can't check {section}: {now.problems[section]}")
+            )
+        elif section not in now.sections:
+            continue  # turned off in the config
+        elif section not in approved:
+            changes.append(Change(Status.UNKNOWN, f"{section} were never approved"))
+        else:
+            # Applied to both sides, so a new ignore rule works at once, without approving.
+            old = {e for e in approved[section] if not is_ignored(section, e, ignore)}
+            current = {e for e in now.sections[section] if not is_ignored(section, e, ignore)}
+            if section == "ports":
+                changes += _compare_ports(old, current, high_ports or high_port_range())
+            elif section == "units":
+                changes += _compare_units(old, current)
+            else:
+                changes += _compare_containers(old, current)
     return sorted(changes, key=lambda change: severity(change.status), reverse=True)
 
 
-def is_ignored(entry: str, patterns: list[str]) -> bool:
-    """Does the entry match one of the ignore patterns? "*" stands for any text."""
+def is_ignored(section: str, entry: str, patterns: list[str]) -> bool:
+    """Does the entry match an ignore pattern? "*" stands for any text.
+
+    Patterns look like "tcp 127.0.0.1:*", "unit apt-*.timer" or "container test-*".
+    """
+    if section == "units":
+        entry = f"unit {entry}"
+    elif section == "containers":
+        entry = f"container {entry.partition(' ')[0]}"  # the name, without the image
     # re.escape makes every character mean itself; then we give "*" its meaning back.
     # (fnmatch would read the [ ] of an IPv6 address as a wildcard.)
     return any(re.fullmatch(re.escape(p).replace(r"\*", ".*"), entry) for p in patterns)
+
+
+def _compare_ports(old: set[str], current: set[str], high_ports: tuple[int, int]) -> list[Change]:
+    new, gone = _without_moved_ports(current - old, old - current, high_ports)
+    changes = [_new_port(entry) for entry in sorted(new)]
+    return changes + [Change(Status.WARN, f"port gone {entry}") for entry in sorted(gone)]
 
 
 def _new_port(entry: str) -> Change:
@@ -92,17 +118,52 @@ def _without_moved_ports(
     return new, gone
 
 
-def check_drift(baseline_path: Path, ignore: list[str], ports=list_ports) -> Result:
+def _compare_units(old: set[str], current: set[str]) -> list[Change]:
+    changes = [Change(Status.WARN, f"unit now enabled {e}") for e in sorted(current - old)]
+    return changes + [
+        Change(Status.WARN, f"unit no longer enabled {e}") for e in sorted(old - current)
+    ]
+
+
+def _images_by_name(entries: set[str]) -> dict[str, str]:
+    """Split "name image" entries into {name: image}.
+
+    That way another image for the same container is one change, not "one gone, one new".
+    """
+    images = {}
+    for entry in entries:
+        name, _, image = entry.partition(" ")
+        images[name] = image
+    return images
+
+
+def _compare_containers(old: set[str], current: set[str]) -> list[Change]:
+    before, now = _images_by_name(old), _images_by_name(current)
+    changes = []
+    for name in sorted(before | now):
+        if name not in before:
+            text = f"new container {name} ({now[name]})"
+        elif name not in now:
+            text = f"container gone {name}"
+        elif before[name] != now[name]:
+            text = f"container {name} changed image: {before[name]} -> {now[name]}"
+        else:
+            continue
+        changes.append(Change(Status.WARN, text))
+    return changes
+
+
+def check_drift(baseline_path: Path, ignore: list[str], now: Snapshot) -> Result:
     """The "drift" line in `pervigil collect`: how many differences, and which."""
     name = "drift"
     try:
         baseline = load_baseline(baseline_path)
-        if baseline is None:
-            return Result(name, Status.UNKNOWN, None, "no baseline yet: run `pervigil drift`")
-        changes = compare_ports(baseline.ports, ports(), ignore, high_port_range())
-    except (BaselineError, PortsError) as e:
+    except BaselineError as e:
         return Result(name, Status.UNKNOWN, None, f"can't check for changes: {e}")
+    if baseline is None:
+        return Result(name, Status.UNKNOWN, None, "no baseline yet: run `pervigil drift`")
 
+    changes = compare(baseline.sections, now, ignore)
     if not changes:
         return Result(name, Status.OK, 0, f"no changes since {baseline.approved[:10]}")
     named = [change.text for change in changes[:MAX_NAMED]]

@@ -192,35 +192,42 @@ def summarize(infos: list[dict]) -> Result:
     return Result("docker", overall, len(problems), detail)
 
 
-def check_docker(
+def list_containers(
     socket_path: Path | None = None,
     get: Callable[[Path, str], object] = docker_get,
-) -> list[Result]:
-    """Check every container. Returns [] when Docker isn't installed, else one Result.
+) -> list[dict] | None:
+    """Get the details of every container, stopped ones included.
 
+    Returns None if Docker isn't installed; raises DockerError if it can't be asked.
     socket_path and get can be replaced in tests, so no real Docker is needed.
     """
     if socket_path is None:
         docker_host = os.environ.get("DOCKER_HOST")
-        try:
-            socket_path = socket_from_docker_host(docker_host)
-        except DockerError as e:
-            return [Result("docker", Status.UNKNOWN, None, f"can't check containers: {e}")]
-        # No socket and no Docker program: Docker isn't installed, so stay quiet.
-        # No socket but Docker *is* installed: the daemon may be down, so we say so (below).
+        socket_path = socket_from_docker_host(docker_host)
+        # No socket and no Docker program: Docker isn't installed.
+        # No socket but Docker *is* installed: the daemon may be down, so we go on and
+        # let the question below fail with a clear message.
         if not docker_host and not socket_path.exists() and shutil.which(DOCKERD) is None:
-            return []
+            return None
 
+    infos = []
+    for container in get(socket_path, "/containers/json?all=true"):
+        try:
+            infos.append(get(socket_path, f"/containers/{container['Id']}/json"))
+        except DockerError as e:
+            if e.status == 404:
+                continue  # removed between our two questions: nothing to judge
+            raise
+    return infos
+
+
+def check_docker(
+    socket_path: Path | None = None,
+    get: Callable[[Path, str], object] = docker_get,
+) -> list[Result]:
+    """Check every container. Returns [] when Docker isn't installed, else one Result."""
     try:
-        containers = get(socket_path, "/containers/json?all=true")
-        infos = []
-        for container in containers:
-            try:
-                infos.append(get(socket_path, f"/containers/{container['Id']}/json"))
-            except DockerError as e:
-                if e.status == 404:
-                    continue  # removed between our two questions: nothing to judge
-                raise
+        infos = list_containers(socket_path, get)
     except DockerError as e:
         return [Result("docker", Status.UNKNOWN, None, f"can't check containers: {e}")]
-    return [summarize(infos)]
+    return [] if infos is None else [summarize(infos)]
